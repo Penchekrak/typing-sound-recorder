@@ -2,6 +2,7 @@ import {
   BASELINE_VERSION,
   analyzeFeatureTakes,
   extractTakeFeatures,
+  summarizeWindowing,
 } from "./audio-ml.js";
 
 function progressPercent(progress) {
@@ -44,6 +45,7 @@ function failureAnalysis(data, error) {
     take_hashes: takes.map((take) => String(take.hash ?? take.take_hash ?? "")),
     status: "failure",
     error: message,
+    windowing: summarizeWindowing([]),
     scripts: { ru: failedScript("ru"), en: failedScript("en") },
   };
 }
