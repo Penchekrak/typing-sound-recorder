@@ -26,6 +26,10 @@ test("final archive contains only the new versioned take and analysis interfaces
   };
   const analysis = {
     id: "analysis_one", analysis_unit: "single", take_ids: ["take_one"], take_hashes: ["hash"], status: "success",
+    windowing: {
+      parameters: { strategy: "capped_neighbor_midpoints", max_before_ms: 30, max_after_ms: 170 },
+      total: { examples: 1, min_duration_ms: 75, median_duration_ms: 75, max_duration_ms: 75, short_examples: 1 },
+    },
     scripts: {
       ru: { status: "insufficient", metrics: null, correlation: { labels: [], matrix: [] } },
       en: { status: "success", metrics: { accuracy: 0.5 }, correlation: { labels: ["a"], matrix: [[1]] } },
@@ -55,6 +59,8 @@ test("final archive contains only the new versioned take and analysis interfaces
   assert.equal(metadata.promptPath, "takes/take_one/prompt.txt");
   const savedEvent = JSON.parse((await zip.file("takes/take_one/events.jsonl").async("string")).trim());
   assert.deepEqual(savedEvent, event);
+  const savedAnalysis = JSON.parse(await zip.file("analyses/analysis_one/analysis.json").async("string"));
+  assert.deepEqual(savedAnalysis.windowing, analysis.windowing);
 });
 
 test("project backup restores blobs and verifies WAV integrity", async () => {

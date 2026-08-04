@@ -1,10 +1,16 @@
 /** Deterministic, client-side MFCC baseline analysis. */
 
-export const BASELINE_VERSION = "browser-mfcc-logreg-v2";
+export const BASELINE_VERSION = "browser-mfcc-logreg-v3-adaptive";
 export const TARGET_RATE = 22050;
 
-const BEFORE_SECONDS = 0.06;
-const DURATION_SECONDS = 0.3;
+export const WINDOWING_PARAMETERS = Object.freeze({
+  strategy: "capped_neighbor_midpoints",
+  max_before_ms: 30,
+  max_after_ms: 170,
+  short_total_ms: 80,
+  short_after_ms: 50,
+});
+
 const N_MFCC = 20;
 const N_FFT = 512;
 const HOP_LENGTH = 128;
@@ -90,14 +96,61 @@ export function resampleChannels(mono, sourceRate, targetRate = TARGET_RATE) {
   return output;
 }
 
-export function sliceEvent(audio, sampleIndex, sampleRate = TARGET_RATE) {
-  const frames = Math.round(DURATION_SECONDS * sampleRate);
-  const start = sampleIndex - Math.round(BEFORE_SECONDS * sampleRate);
-  const clip = new Float32Array(frames);
-  const sourceStart = Math.max(0, start);
-  const sourceEnd = Math.min(audio.length, start + frames);
-  if (sourceEnd > sourceStart) clip.set(audio.subarray(sourceStart, sourceEnd), sourceStart - start);
-  return clip;
+function milliseconds(frames, sampleRate) {
+  return (frames * 1000) / sampleRate;
+}
+
+/**
+ * Assign every timestamped event a capped temporal cell. All recorded events
+ * create boundaries, even when they are not eligible model labels.
+ */
+export function adaptiveEventWindows(events, { audioFrames, sampleRate = TARGET_RATE } = {}) {
+  if (!Number.isFinite(audioFrames) || audioFrames < 0) throw new Error("Adaptive windows need a valid audio frame count");
+  if (!Number.isFinite(sampleRate) || sampleRate <= 0) throw new Error("Adaptive windows need a valid sample rate");
+  const timeline = (Array.isArray(events) ? events : [])
+    .map((event, event_index) => ({ event_index, sample_index: event?.sample_index }))
+    .filter(({ sample_index }) => Number.isFinite(sample_index))
+    .map((entry) => ({ ...entry, sample_index: Math.max(0, Math.min(audioFrames, Math.round(entry.sample_index))) }))
+    .sort((left, right) => left.sample_index - right.sample_index || left.event_index - right.event_index);
+  const duplicateCounts = new Map();
+  for (const entry of timeline) duplicateCounts.set(entry.sample_index, (duplicateCounts.get(entry.sample_index) || 0) + 1);
+  const maxBefore = Math.round((WINDOWING_PARAMETERS.max_before_ms * sampleRate) / 1000);
+  const maxAfter = Math.round((WINDOWING_PARAMETERS.max_after_ms * sampleRate) / 1000);
+  const shortTotal = Math.round((WINDOWING_PARAMETERS.short_total_ms * sampleRate) / 1000);
+  const shortAfter = Math.round((WINDOWING_PARAMETERS.short_after_ms * sampleRate) / 1000);
+
+  return timeline.map((entry, position) => {
+    const current = entry.sample_index;
+    if (duplicateCounts.get(current) > 1) {
+      return { ...entry, valid: false, reason: "duplicate_timestamp" };
+    }
+    const previous = timeline[position - 1]?.sample_index;
+    const next = timeline[position + 1]?.sample_index;
+    const leftBoundary = previous == null ? 0 : Math.floor((previous + current) / 2);
+    const rightBoundary = next == null ? audioFrames : Math.floor((current + next) / 2);
+    const start = Math.max(0, current - maxBefore, leftBoundary);
+    const end = Math.min(audioFrames, current + maxAfter, rightBoundary);
+    if (end <= start) return { ...entry, valid: false, reason: "empty_window", start, end };
+    const durationFrames = end - start;
+    const beforeFrames = current - start;
+    const afterFrames = end - current;
+    return {
+      ...entry,
+      valid: true,
+      start,
+      end,
+      duration_frames: durationFrames,
+      duration_ms: milliseconds(durationFrames, sampleRate),
+      before_ms: milliseconds(beforeFrames, sampleRate),
+      after_ms: milliseconds(afterFrames, sampleRate),
+      short_window: durationFrames < shortTotal || afterFrames < shortAfter,
+    };
+  });
+}
+
+export function sliceWindow(audio, window) {
+  if (!window?.valid) return new Float32Array();
+  return audio.slice(window.start, window.end);
 }
 
 function hannWindow(length) {
@@ -230,21 +283,58 @@ export function extractTakeFeatures(take, { takeIndex = 0, cache = null, onProgr
   const audio = resampleChannels(takeMono(take), take.sampleRate, TARGET_RATE);
   const scale = TARGET_RATE / take.sampleRate;
   const events = Array.isArray(take.events) ? take.events : [];
+  const scaledEvents = events.map((event) => ({
+    ...event,
+    sample_index: Number.isFinite(event?.sample_index) ? Math.round(event.sample_index * scale) : event?.sample_index,
+  }));
+  const windows = adaptiveEventWindows(scaledEvents, { audioFrames: audio.length, sampleRate: TARGET_RATE });
+  const windowsByEvent = new Map(windows.map((window) => [window.event_index, window]));
   const eligible = events.map((event, eventIndex) => ({ event, eventIndex, key: eventKey(event), script: scriptForEvent(event) }))
     .filter(({ event, key, script }) => event?.accepted !== false && isEligibleKey(key) && script);
   const examples = [];
+  const excluded = [];
   for (let index = 0; index < eligible.length; index += 1) {
     const { event, eventIndex, key, script } = eligible[index];
     if (Number.isFinite(event.sample_index)) {
-      examples.push({
-        take_id, take_hash, event_index: eventIndex, sample_index: event.sample_index,
-        key, script_context: script,
-        features: Array.from(mfccFeatures(sliceEvent(audio, Math.round(event.sample_index * scale))), Number),
-      });
+      const window = windowsByEvent.get(eventIndex);
+      if (!window?.valid) {
+        excluded.push({
+          event_index: eventIndex,
+          sample_index: event.sample_index,
+          key,
+          script_context: script,
+          reason: window?.reason || "missing_window",
+        });
+      } else {
+        examples.push({
+          take_id, take_hash, event_index: eventIndex, sample_index: event.sample_index,
+          key, script_context: script,
+          window_start_sample: window.start,
+          window_end_sample: window.end,
+          window_duration_ms: window.duration_ms,
+          window_before_ms: window.before_ms,
+          window_after_ms: window.after_ms,
+          short_window: window.short_window,
+          features: Array.from(mfccFeatures(sliceWindow(audio, window)), Number),
+        });
+      }
     }
     onProgress?.({ stage: "features", take_id, take_hash, current: index + 1, total: eligible.length || 1, message: `Extracting ${take_id}: ${index + 1}/${eligible.length}` });
   }
-  const output = { cache_key: cacheKey, take_id, take_hash, examples };
+  const output = {
+    cache_key: cacheKey,
+    take_id,
+    take_hash,
+    examples,
+    windowing: {
+      parameters: WINDOWING_PARAMETERS,
+      eligible_events: eligible.length,
+      examples: examples.length,
+      short_examples: examples.filter((example) => example.short_window).length,
+      zero_window_exclusions: excluded.length,
+      excluded,
+    },
+  };
   cache?.set(cacheKey, output);
   return output;
 }
@@ -366,6 +456,46 @@ function analyzeScript(script, examples, seed, onProgress) {
   return { status: "success", ...common, split: { strategy: "per_class_deterministic", seed: `${seed}:${script}`, train_examples: yTrain.length, test_examples: yTest.length, classes: split.class_splits }, metrics, correlation: centroidCorrelation(standardizedTrain, yTrain, labels) };
 }
 
+function median(values) {
+  if (!values.length) return null;
+  const middle = Math.floor(values.length / 2);
+  return values.length % 2 ? values[middle] : (values[middle - 1] + values[middle]) / 2;
+}
+
+function summarizeWindowGroup(examples, exclusions) {
+  const durations = examples
+    .map((example) => example.window_duration_ms)
+    .filter(Number.isFinite)
+    .sort((left, right) => left - right);
+  const short = examples.filter((example) => example.short_window);
+  const keys = (items) => [...new Set(items.map((item) => item.key).filter((key) => typeof key === "string"))].sort(compareStrings);
+  return {
+    examples: examples.length,
+    min_duration_ms: durations.length ? durations[0] : null,
+    median_duration_ms: median(durations),
+    max_duration_ms: durations.length ? durations.at(-1) : null,
+    short_examples: short.length,
+    short_keys: keys(short),
+    zero_window_exclusions: exclusions.length,
+    zero_window_keys: keys(exclusions),
+    affected_keys: keys([...short, ...exclusions]),
+  };
+}
+
+export function summarizeWindowing(featureTakes) {
+  const examples = featureTakes.flatMap((take) => Array.isArray(take?.examples) ? take.examples : []);
+  const exclusions = featureTakes.flatMap((take) => Array.isArray(take?.windowing?.excluded) ? take.windowing.excluded : []);
+  const scripts = Object.fromEntries(SCRIPTS.map((script) => [script, summarizeWindowGroup(
+    examples.filter((example) => example.script_context === script),
+    exclusions.filter((entry) => entry.script_context === script),
+  )]));
+  return {
+    parameters: WINDOWING_PARAMETERS,
+    total: summarizeWindowGroup(examples, exclusions),
+    scripts,
+  };
+}
+
 /** Analyze extracted take features. The returned value is JSON-serializable and never includes predictions. */
 export function analyzeFeatureTakes(featureTakes, { analysisUnit = "pooled", singleTakeId = null, seed = null, onProgress = null } = {}) {
   const ordered = featureTakes.slice().sort((a, b) => compareStrings(`${a.take_hash}:${a.take_id}`, `${b.take_hash}:${b.take_id}`));
@@ -375,7 +505,15 @@ export function analyzeFeatureTakes(featureTakes, { analysisUnit = "pooled", sin
   const runSeed = seed || `${BASELINE_VERSION}:${analysisUnit}:${take_ids.join(",")}:${take_hashes.join(",")}`;
   const scripts = Object.fromEntries(SCRIPTS.map((script) => [script, analyzeScript(script, selected.flatMap((take) => take.examples.filter((example) => example.script_context === script)), runSeed, onProgress)]));
   const statuses = Object.values(scripts).map((result) => result.status);
-  return { baseline_version: BASELINE_VERSION, analysis_unit: analysisUnit, take_ids, take_hashes, status: statuses.includes("success") ? "success" : "insufficient", scripts };
+  return {
+    baseline_version: BASELINE_VERSION,
+    analysis_unit: analysisUnit,
+    take_ids,
+    take_hashes,
+    status: statuses.includes("success") ? "success" : "insufficient",
+    windowing: summarizeWindowing(selected),
+    scripts,
+  };
 }
 
 /** Extract then analyze decoded takes. Cache entries are safe to persist by the caller. */
