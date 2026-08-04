@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <title>Чья механика громче?</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="app-header">
+    <div class="app-header__identity">
+      <h1>Чья механика громче?</h1>
+    </div>
+    <div class="app-header__tools">
+      <span id="connection-status" class="connection-status" data-state="local">Локальные данные</span>
+      <button id="btn-theme" class="icon-button" type="button" aria-label="Переключить тему" title="Переключить тему" aria-pressed="false">
+        <span aria-hidden="true" data-theme-icon>◐</span>
+      </button>
+    </div>
+  </header>
+
+  <nav class="app-tabs" aria-label="Разделы исследования" role="tablist">
+    <button id="tab-recording" class="app-tab is-active" type="button" role="tab" aria-selected="true" aria-controls="recording-panel" data-tab="recording">Запись</button>
+    <button id="tab-data" class="app-tab" type="button" role="tab" aria-selected="false" aria-controls="data-panel" data-tab="data">Данные <span id="take-count" class="tab-count">0</span></button>
+    <button id="tab-results" class="app-tab" type="button" role="tab" aria-selected="false" aria-controls="results-panel" data-tab="results">Результаты</button>
+  </nav>
+
+  <main class="workspace">
+    <section id="recording-panel" class="workspace-panel" role="tabpanel" aria-labelledby="tab-recording" data-tab-panel="recording">
+      <div class="recording-layout">
+        <aside class="setup-column" aria-label="Настройка записи">
+          <section class="instrument-section">
+            <div class="section-heading">
+              <h2>Входной сигнал</h2>
+              <span id="mic-permission-state" class="state-label" data-state="unknown">Не проверено</span>
+            </div>
+            <div class="permission-row">
+              <button id="btn-mic-permission" class="btn" type="button">Разрешить микрофон</button>
+              <p id="mic-status" class="field-note" aria-live="polite">Доступ нужен перед началом записи.</p>
+            </div>
+            <label class="field-label" for="audio-input-select">Устройство ввода</label>
+            <select id="audio-input-select" name="audio-input" disabled>
+              <option value="default">Системный микрофон</option>
+            </select>
+            <div class="level-meter" aria-label="Уровень входного сигнала">
+              <div class="level-meter__labels"><span>Уровень</span><output id="input-level-value" for="audio-input-select">−∞ дБ</output></div>
+              <div id="input-level" class="level-meter__track" role="meter" aria-valuemin="-60" aria-valuemax="0" aria-valuenow="-60">
+                <span id="input-level-bar" class="level-meter__fill"></span>
+              </div>
+            </div>
+          </section>
+
+          <section class="instrument-section">
+            <div class="section-heading"><h2>Сценарий</h2></div>
+            <div class="segmented-control" role="radiogroup" aria-label="Режим записи">
+              <label><input id="mode-prompt" type="radio" name="mode" value="phrase"><span>Свой промпт</span></label>
+              <label><input id="mode-freeform" type="radio" name="mode" value="freeform" checked><span>Свободный ввод</span></label>
+            </div>
+
+            <div id="phrase-input" class="prompt-fields hidden" data-mode-fields="prompt">
+              <label class="field-label" for="prompt-text">Текст для набора</label>
+              <textarea id="prompt-text" name="prompt-text" rows="5" placeholder="Введите или вставьте фразу для записи"></textarea>
+            </div>
+
+            <div class="language-picker">
+              <label class="field-label" for="language-select">Раскладка</label>
+              <select id="language-select" aria-label="Раскладка клавиатуры"></select>
+            </div>
+            <p id="privacy-notice" class="privacy-note">Звук и нажатия обрабатываются только в браузере. Выбранный архив с аудио и набранным текстом нужно будет отправить организаторам. Не вводите пароли и конфиденциальные данные.</p>
+          </section>
+        </aside>
+
+        <section class="capture-column" aria-label="Текущая запись">
+          <div class="capture-statusbar">
+            <div class="recording-state"><span id="recording-indicator" class="recording-indicator" aria-hidden="true"></span><span id="stat-state" class="badge idle">ожидание</span></div>
+            <dl class="capture-stats">
+              <div><dt>Время</dt><dd id="stat-duration">00:00.0</dd></div>
+              <div><dt>Клавиши</dt><dd id="stat-keys">0</dd></div>
+              <div><dt>Контекст</dt><dd id="stat-script">—</dd></div>
+              <div><dt>Размер</dt><dd id="recording-size">0 КБ</dd></div>
+            </dl>
+          </div>
+
+          <div id="recording-viewport" class="recording-viewport" data-recording-mode="freeform" tabindex="0" aria-label="Область записи: вводите текст с физической клавиатуры">
+            <div class="viewport-heading">
+              <span id="recording-mode-label">Свободный ввод</span>
+              <span id="prompt-progress" class="viewport-progress hidden">0 из 0</span>
+            </div>
+            <div id="prompt-display" class="prompt-display hidden" aria-label="Ход набора текста"></div>
+            <div id="typed-display" class="typed-display" aria-live="polite" aria-label="Набранный текст">
+              <span class="empty-typing">Нажмите «Начать», затем печатайте в этом окне.</span>
+            </div>
+          </div>
+
+          <div class="signal-strip">
+            <div class="waveform-wrap">
+              <div class="waveform-label"><span>Сигнал</span><span id="waveform-state">ожидание</span></div>
+              <canvas id="live-waveform" class="waveform" width="960" height="88" aria-label="Осциллограмма текущей записи"></canvas>
+            </div>
+          </div>
+
+          <div class="capture-actions">
+            <button id="btn-start" class="btn primary" type="button">Начать запись</button>
+            <button id="btn-pause" class="icon-text-button" type="button" disabled title="Приостановить запись"><span aria-hidden="true">Ⅱ</span><span>Пауза</span></button>
+            <button id="btn-finish" class="btn danger" type="button" disabled>Завершить</button>
+            <span id="status" class="status" aria-live="polite">Разрешите доступ к микрофону, чтобы начать.</span>
+          </div>
+
+          <div id="current-take" class="current-take hidden" aria-label="Готовая запись">
+            <div class="take-player">
+              <span class="take-player__label">Последняя запись</span>
+              <canvas id="current-take-waveform" width="360" height="44" aria-label="Осциллограмма последней записи"></canvas>
+              <audio id="current-take-player" controls preload="metadata"></audio>
+              <button id="btn-download" class="icon-button" type="button" disabled aria-label="Скачать запись" title="Скачать запись"><span aria-hidden="true">↓</span></button>
+            </div>
+          </div>
+          <div id="keyboard" class="keyboard hidden" aria-hidden="true"></div>
+        </section>
+      </div>
+    </section>
+
+    <section id="data-panel" class="workspace-panel hidden" role="tabpanel" aria-labelledby="tab-data" data-tab-panel="data">
+      <div class="panel-toolbar">
+        <div>
+          <h2>Набор записей</h2>
+          <p id="storage-usage" class="toolbar-note">Использовано локального хранилища: 0 МБ</p>
+        </div>
+        <div class="toolbar-actions">
+          <button id="btn-select-all-takes" class="btn quiet" type="button" disabled>Выбрать все</button>
+          <button id="btn-delete-takes" class="icon-text-button danger-text" type="button" disabled title="Удалить выбранные записи"><span aria-hidden="true">⌫</span><span>Удалить</span></button>
+          <button id="btn-import-backup" class="btn quiet" type="button">Импорт</button>
+          <input id="input-import-backup" type="file" accept=".zip,application/zip" hidden>
+          <button id="btn-backup-project" class="btn" type="button">Резервная копия</button>
+        </div>
+      </div>
+      <p id="data-warning" class="inline-warning hidden" role="alert"></p>
+      <div id="takes-empty" class="empty-state" data-empty-state="takes">
+        <h3>Записей пока нет</h3>
+        <p>Завершённые записи появятся здесь и сохранятся локально.</p>
+        <button class="btn" type="button" data-open-tab="recording">Перейти к записи</button>
+      </div>
+      <div id="take-list" class="take-list" role="list" aria-label="Список записей"></div>
+      <template id="take-row-template">
+        <article class="take-row" role="listitem" data-take-id="">
+          <label class="take-select"><input type="checkbox" data-take-select aria-label="Выбрать запись"><span class="sr-only">Выбрать запись</span></label>
+          <div class="take-meta"><strong data-take-name>Запись</strong><span data-take-details>0:00 · 0 КБ</span><span data-take-warning></span></div>
+          <canvas class="take-waveform" data-take-waveform width="190" height="34" aria-label="Осциллограмма записи"></canvas>
+          <audio class="take-audio" data-take-audio controls preload="metadata"></audio>
+          <span class="take-mode" data-take-mode>Свободный ввод</span>
+          <span class="take-status" data-take-status>Без анализа</span>
+          <button class="icon-button" type="button" data-take-rename aria-label="Переименовать запись" title="Переименовать запись"><span aria-hidden="true">✎</span></button>
+          <button class="icon-button" type="button" data-take-download aria-label="Скачать запись" title="Скачать запись" disabled><span aria-hidden="true">↓</span></button>
+          <button class="icon-button danger-text" type="button" data-take-delete aria-label="Удалить запись" title="Удалить запись"><span aria-hidden="true">⌫</span></button>
+        </article>
+      </template>
+    </section>
+
+    <section id="results-panel" class="workspace-panel hidden" role="tabpanel" aria-labelledby="tab-results" data-tab-panel="results">
+      <div class="results-toolbar">
+        <div>
+          <h2>Анализ механики</h2>
+          <p class="toolbar-note">Сравнение акустических признаков по сохранённым записям.</p>
+        </div>
+        <div class="toolbar-actions">
+          <button id="btn-prepare-analysis" class="btn quiet" type="button" disabled>Подготовить архив</button>
+          <button id="btn-analyze" class="btn primary" type="button" disabled>Анализировать</button>
+          <button id="btn-rerun" class="btn quiet" type="button" disabled>Повторить</button>
+          <button id="btn-export-results" class="icon-text-button" type="button" disabled title="Скачать архив"><span aria-hidden="true">↓</span><span>Скачать архив</span></button>
+        </div>
+      </div>
+
+      <div class="analysis-settings">
+        <fieldset class="analysis-unit">
+          <legend>Единица анализа</legend>
+          <div class="segmented-control" role="radiogroup" aria-label="Единица анализа">
+            <label><input id="analysis-separate" type="radio" name="analysis-unit" value="separate" checked><span>Отдельные записи</span></label>
+            <label><input id="analysis-pooled" type="radio" name="analysis-unit" value="pooled"><span>Общий пул</span></label>
+          </div>
+        </fieldset>
+        <p id="analysis-warning" class="inline-warning hidden" role="alert"></p>
+      </div>
+
+      <div id="baseline-progress" class="analysis-progress hidden" role="progressbar" aria-label="Ход анализа" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-hidden="true">
+        <div class="analysis-progress__head"><span id="baseline-progress-label">Подготовка анализа</span><button id="btn-cancel-analysis" class="btn-link" type="button">Отменить</button></div>
+        <div class="progress-track"><span id="baseline-progress-bar" class="progress-fill"></span></div>
+      </div>
+
+      <div class="results-layout">
+        <aside class="run-history" aria-label="История запусков">
+          <div class="section-heading"><h3>Запуски</h3><span id="run-count" class="state-label">0</span></div>
+          <ol id="run-history-list" class="run-history-list"></ol>
+          <p id="run-history-empty" class="empty-note">Ещё не было запусков.</p>
+        </aside>
+
+        <div class="results-main">
+          <div id="results-empty" class="empty-state compact" data-empty-state="results">
+            <h3>Результаты появятся после анализа</h3>
+            <p>Выберите записи и запустите отдельный или объединённый анализ.</p>
+          </div>
+          <div id="results-content" class="hidden">
+            <section aria-labelledby="metrics-heading">
+              <div class="section-heading">
+                <h3 id="metrics-heading">Показатели</h3>
+                <div class="results-heading-tools">
+                  <div id="result-script-switch" class="segmented-control compact" role="radiogroup" aria-label="Язык результата">
+                    <label><input id="result-script-ru" type="radio" name="result-script" value="ru" checked><span>Русский</span></label>
+                    <label><input id="result-script-en" type="radio" name="result-script" value="en"><span>English</span></label>
+                  </div>
+                  <span id="analysis-scope" class="state-label">Отдельные записи</span>
+                </div>
+              </div>
+              <div id="metrics-cards" class="metrics-cards"></div>
+              <p id="metrics-warning" class="inline-warning hidden"></p>
+              <pre id="metrics-json" class="metrics-json hidden" aria-label="Данные показателей"></pre>
+            </section>
+            <section class="correlation-section" aria-labelledby="correlation-heading">
+              <div class="section-heading">
+                <div><h3 id="correlation-heading">Корреляция признаков</h3><p id="correlation-caption" class="field-note">Масштабируйте колесом или кнопками.</p></div>
+                <div class="zoom-controls" aria-label="Масштаб матрицы"><button id="btn-correlation-zoom-out" class="icon-button" type="button" aria-label="Уменьшить масштаб" title="Уменьшить масштаб">−</button><output id="correlation-zoom">100%</output><button id="btn-correlation-zoom-in" class="icon-button" type="button" aria-label="Увеличить масштаб" title="Увеличить масштаб">+</button><button id="btn-correlation-reset" class="icon-button" type="button" aria-label="Сбросить масштаб" title="Сбросить масштаб">↺</button></div>
+              </div>
+              <div id="correlation-viewport" class="correlation-viewport" aria-label="Масштабируемая матрица корреляций">
+                <canvas id="correlation-canvas" width="900" height="640"></canvas>
+                <output id="correlation-tooltip" class="correlation-tooltip hidden"></output>
+              </div>
+            </section>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="vendor/jszip.min.js"></script>
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>

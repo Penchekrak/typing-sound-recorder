@@ -1,0 +1,10 @@
+{
+  "name": "typing-sound-recorder",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "check": "node --check js/*.js"
+  }
+}
